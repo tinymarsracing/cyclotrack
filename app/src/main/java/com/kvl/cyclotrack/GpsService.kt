@@ -90,13 +90,23 @@ class GpsService @Inject constructor(context: Application) : LiveData<Location>(
         }
 
         if (BuildConfig.BUILD_TYPE == "debug") {
-            Log.d(logTag, "Registering fake location provider")
-            locationManager.requestLocationUpdates(
-                "fakeLocationProvider",
-                1000L,
-                1f,
-                locationListener
-            )
+            try {
+                Log.d(logTag, "Registering fake location provider")
+                locationManager.requestLocationUpdates(
+                    "fakeLocationProvider",
+                    1000L,
+                    1f,
+                    locationListener
+                )
+            } catch (e: IllegalArgumentException) {
+                Log.d(logTag, "Fake location provider not available, falling back to GPS")
+                locationManager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    1000L,
+                    1f,
+                    locationListener
+                )
+            }
         } else {
             Log.d(logTag, "Registering GPS location provider")
             //This can safely be called multiple times, will only be registered once
@@ -106,7 +116,6 @@ class GpsService @Inject constructor(context: Application) : LiveData<Location>(
                 1f,
                 locationListener
             )
-
         }
     }
 }

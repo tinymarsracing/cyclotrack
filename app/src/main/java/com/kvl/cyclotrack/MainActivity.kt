@@ -29,9 +29,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.firebase.analytics.FirebaseAnalytics
 import com.google.firebase.analytics.logEvent
-import com.kvl.cyclotrack.util.hasFitnessPermissions
 import com.kvl.cyclotrack.util.isStravaSynced
-import com.kvl.cyclotrack.util.shouldSyncGoogleFitBiometrics
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -175,22 +173,6 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
 
         Log.d(logTag, "MainActivity onResume")
-        if (hasFitnessPermissions(this)) {
-            WorkManager.getInstance(this).beginUniqueWork(
-                "GoogleFitSyncTripsWorker",
-                ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<GoogleFitSyncTripsWorker>().build()
-            ).enqueue()
-        }
-        if (shouldSyncGoogleFitBiometrics(this) &&
-            hasFitnessPermissions(this)
-        ) {
-            WorkManager.getInstance(this).beginUniqueWork(
-                "GoogleFitSyncBiometricsWorker",
-                ExistingWorkPolicy.REPLACE,
-                OneTimeWorkRequestBuilder<GoogleFitSyncBiometricsWorker>().build()
-            ).enqueue()
-        }
         if (isStravaSynced(this)) {
             WorkManager.getInstance(this).beginUniqueWork(
                 "StravaSyncTripsWorker",

@@ -34,6 +34,10 @@ val characteristicUpdateNotificationDescriptorUuid =
 val batteryServiceUuid = getGattUuid(batteryGattServiceId)
 val batteryLevelCharUuid = getGattUuid(batterLevelCharacteristicId)
 
+// Garmin Varia radar proprietary BLE service (RTL515 and compatible)
+val variaRadarServiceUuid = java.util.UUID.fromString("6A4E3200-667B-11E3-949A-0800200C9A66")
+val variaRadarCharacteristicUuid = java.util.UUID.fromString("6A4E3203-667B-11E3-949A-0800200C9A66")
+
 val heartRateServiceUuid = getGattUuid(heartRateServiceId)
 val hrmCharacteristicUuid = getGattUuid(hrmCharacteristicId)
 
@@ -191,7 +195,11 @@ fun getGattDiscoverServicesCallback(
                             hasCharacteristic(
                                 getGattUuid(fitnessMachineServiceId),
                                 getGattUuid(indoorBikeDataCharacteristicId)
-                            ).toInt() * ExternalSensorFeatures().FITNESS_MACHINE
+                            ).toInt() * ExternalSensorFeatures().FITNESS_MACHINE +
+                            hasCharacteristic(
+                                variaRadarServiceUuid,
+                                variaRadarCharacteristicUuid
+                            ).toInt() * ExternalSensorFeatures().RADAR
 
 
                 when (hasCharacteristic(

@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.kvl.cyclotrack.events.BluetoothActionEvent
+import com.kvl.cyclotrack.events.DriveAccessGranted
 import com.kvl.cyclotrack.events.GoogleFitAccessGranted
 import dagger.hilt.android.AndroidEntryPoint
 import org.greenrobot.eventbus.EventBus
@@ -62,6 +63,7 @@ class PreferencesActivity : AppCompatActivity() {
                 Log.i(this.javaClass.simpleName, "Permission request granted.")
                 when (requestCode) {
                     1 -> EventBus.getDefault().post(GoogleFitAccessGranted())
+                    2 -> EventBus.getDefault().post(DriveAccessGranted())
                     else -> Log.d(this.javaClass.simpleName, "Result was not from Google Fit")
                 }
             }

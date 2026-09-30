@@ -4,7 +4,7 @@ plugins {
     id 'com.android.application'
     id 'com.google.dagger.hilt.android'
     id "com.google.devtools.ksp"
-    id "androidx.room"
+    id 'androidx.room'
     id "androidx.navigation.safeargs.kotlin"
     id "com.google.gms.google-services"
     id "com.google.firebase.crashlytics"
@@ -16,14 +16,17 @@ if (file("../secure.properties").exists()) {
     file("../secure.properties")?.withInputStream { secureProps.load(it) }
 }
 
-def homePath = System.properties["user.home"]
 def keystorePropertiesFile = rootProject.file("keystore.properties")
 def keystoreProperties = new Properties()
-keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
+}
 
+/*
 kotlin {
     jvmToolchain(17)
 }
+*/
 
 ksp {
     arg("room.incremental", "true")
@@ -32,20 +35,16 @@ ksp {
 
 android {
     room {
-        schemaDirectory "$projectDir/schemas"
+        schemaDirectory("$projectDir/schemas")
     }
     signingConfigs {
         Default {
-            storeFile rootProject.file(keystoreProperties["storeFile"])
-            storePassword keystoreProperties["storePassword"]
-            keyPassword keystoreProperties["keyPassword"]
-            keyAlias keystoreProperties["keyAlias"]
-        }
-        debug {
-            storeFile file(homePath + "/.android/debug.keystore")
-            storePassword "android"
-            keyPassword "android"
-            keyAlias "androiddebugkey"
+            if (keystoreProperties["storeFile"]) {
+                storeFile rootProject.file(keystoreProperties["storeFile"])
+                storePassword keystoreProperties["storePassword"]
+                keyPassword keystoreProperties["keyPassword"]
+                keyAlias keystoreProperties["keyAlias"]
+            }
         }
     }
     compileSdk = 36
@@ -123,9 +122,10 @@ android {
             signingConfig signingConfigs.debug
         }
         prod {
+            applicationIdSuffix ".cyclonova"
             minifyEnabled true
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
-            signingConfig signingConfigs.Default
+            signingConfig keystoreProperties["storeFile"] ? signingConfigs.Default : signingConfigs.debug
             resValue "string", "openweather_api_key", (secureProps.getProperty("OPENWEATHER_PROD") ?: "")
         }
     }

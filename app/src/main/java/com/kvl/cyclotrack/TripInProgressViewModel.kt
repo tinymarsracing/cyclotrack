@@ -78,6 +78,7 @@ class TripInProgressViewModel @Inject constructor(
     val hrmSensor = MutableLiveData(HrmData(null, null))
     val cadenceSensor = MutableLiveData(CadenceData(null, null, null, null))
     val speedSensor = MutableLiveData(SpeedData(null, null, null, null))
+    val radarSensor = MutableLiveData<VariaRadarData?>(null)
 
     val latestWeather = weatherRepository.observeLatest()
 
@@ -108,6 +109,11 @@ class TripInProgressViewModel @Inject constructor(
     @Subscribe
     fun onSpeedData(speed: SpeedData) {
         speedSensor.postValue(speed)
+    }
+
+    @Subscribe
+    fun onRadarData(data: VariaRadarData) {
+        radarSensor.postValue(data)
     }
 
     val currentProgress: LiveData<TripProgress>

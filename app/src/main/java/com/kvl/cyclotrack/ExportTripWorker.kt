@@ -79,6 +79,13 @@ class ExportTripWorker @AssistedInject constructor(
     @Inject
     lateinit var exportRepository: ExportRepository
 
+    private fun canPostNotifications(): Boolean =
+        Build.VERSION.SDK_INT < VERSION_CODES.TIRAMISU ||
+                ActivityCompat.checkSelfPermission(
+                    appContext,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+
     private suspend fun exportTripData(
         contentResolver: ContentResolver,
         tripId: Long,
@@ -128,26 +135,20 @@ class ExportTripWorker @AssistedInject constructor(
         val inProgressId = getUriFilePart()?.toIntOrNull() ?: 0
         with(NotificationManagerCompat.from(appContext)) {
             Log.d(logTag, "notify in progress")
-            if (ActivityCompat.checkSelfPermission(
-                    appContext,
-                    Manifest.permission.POST_NOTIFICATIONS
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                // TODO: Consider calling
-                //    ActivityCompat#requestPermissions
-                // here to request the missing permissions, and then overriding
-                //   public void onRequestPermissionsResult(int requestCode, String[] permissions,
-                //                                          int[] grantResults)
-                // to handle the case where the user grants the permission. See the documentation
-                // for ActivityCompat#requestPermissions for more details.
-                return
+            if (canPostNotifications()) {
+                notify(inProgressId, inProgressBuilder.build())
+            } else {
+                Log.d(logTag, "Skipping in-progress export notification: permission not granted")
             }
-            notify(inProgressId, inProgressBuilder.build())
         }
         appContext.mainExecutor().execute {
             Toast.makeText(
                 appContext,
-                "You'll be notified when the export is complete.",
+                if (canPostNotifications()) {
+                    "You'll be notified when the export is complete."
+                } else {
+                    "Export started. The file will be saved to Downloads."
+                },
                 Toast.LENGTH_SHORT
             ).show()
         }
@@ -255,31 +256,27 @@ class ExportTripWorker @AssistedInject constructor(
                 with(NotificationManagerCompat.from(appContext)) {
                     Log.d(logTag, "notify export complete")
                     cancel(inProgressId)
-                    if (ActivityCompat.checkSelfPermission(
-                            appContext,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        // TODO: Consider calling
-                        //    ActivityCompat#requestPermissions
-                        // here to request the missing permissions, and then overriding
-                        //   public void onRequestPermissionsResult(int requestCode, String[] permissions,
-                        //                                          int[] grantResults)
-                        // to handle the case where the user grants the permission. See the documentation
-                        // for ActivityCompat#requestPermissions for more details.
-                        return
+                    if (canPostNotifications()) {
+                        notify(exportData.summary.id?.toInt() ?: 0, builder.build())
+                    } else {
+                        Log.d(logTag, "Skipping completed export notification: permission not granted")
+                        appContext.mainExecutor().execute {
+                            Toast.makeText(
+                                appContext,
+                                "Export complete: ${getFileName()}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
-                    notify(exportData.summary.id?.toInt() ?: 0, builder.build())
-
-                    exportRepository.save(
-                        Export(
-                            tripId = tripId,
-                            uri = uri.toString(),
-                            fileType = fileType,
-                            filename = getFileName() ?: "No name"
-                        )
-                    )
                 }
+                exportRepository.save(
+                    Export(
+                        tripId = tripId,
+                        uri = uri.toString(),
+                        fileType = fileType,
+                        filename = getFileName() ?: "No name"
+                    )
+                )
             } catch (e: Exception) {
                 Log.e(logTag, "Export failed", e)
                 FirebaseCrashlytics.getInstance().recordException(e)
@@ -299,7 +296,18 @@ class ExportTripWorker @AssistedInject constructor(
                 with(NotificationManagerCompat.from(appContext)) {
                     Log.d(logTag, "notify export complete")
                     cancel(inProgressId)
-                    notify(exportData.summary.id?.toInt() ?: 0, builder.build())
+                    if (canPostNotifications()) {
+                        notify(exportData.summary.id?.toInt() ?: 0, builder.build())
+                    } else {
+                        Log.d(logTag, "Skipping failed export notification: permission not granted")
+                        appContext.mainExecutor().execute {
+                            Toast.makeText(
+                                appContext,
+                                "Export failed: ${getFileName()}",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    }
                 }
                 throw e
             }

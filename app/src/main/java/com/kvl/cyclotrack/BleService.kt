@@ -68,6 +68,7 @@ class BleService @Inject constructor(
         var hrm: String? = null
         var speed: String? = null
         var cadence: String? = null
+        var radar: String? = null
     }
     private val logTag = "BleService"
     private var scanCallbacks = ArrayList<ScanCallback>()
@@ -207,6 +208,16 @@ class BleService @Inject constructor(
                                 getGattUuid(fitnessMachineServiceId)
                             )
                                 .getCharacteristic(getGattUuid(indoorBikeDataCharacteristicId))
+                        )
+
+                    hasCharacteristic(
+                        variaRadarServiceUuid,
+                        variaRadarCharacteristicUuid
+                    ) ->
+                        enableNotifications(
+                            gatt,
+                            gatt.getService(variaRadarServiceUuid)
+                                .getCharacteristic(variaRadarCharacteristicUuid)
                         )
 
                     else
@@ -484,6 +495,17 @@ class BleService @Inject constructor(
                 }
             }
 
+            variaRadarCharacteristicUuid -> {
+                if (addresses.radar == null) {
+                    addresses.radar = gatt.device.address
+                }
+                val hexString = characteristicValue.joinToString(" ") { "%02X".format(it) }
+                Log.v(logTag, "Varia radar raw: $hexString")
+                parseVariaRadarData(characteristicValue, eventTime).let {
+                    EventBus.getDefault().post(it)
+                }
+            }
+
             getGattUuid(indoorBikeDataCharacteristicId) -> {
                 val data: ByteArray = characteristicValue
                 if (data.isNotEmpty()) {
@@ -669,6 +691,7 @@ class BleService @Inject constructor(
         addresses.hrm = null
         addresses.cadence = null
         addresses.speed = null
+        addresses.radar = null
 
         hrmSensor = HrmData(null, null)
         cadenceSensor = CadenceData(null, null, null, null)

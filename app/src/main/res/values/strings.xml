@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Cyclotrack</string>
+    <string name="app_name">Cyclonova</string>
     <string name="action_settings">Settings</string>
     <string name="trip_summaries_fragment_label">Trip Summaries Fragment</string>
     <string name="next">Next</string>
@@ -77,6 +77,13 @@
     <string name="preferences_disconnect_strava_summary">Sign out from Strava to stop syncing activities</string>
     <string name="strava_sync_dialog_description">Sign in to Strava to sync your workouts. Data from your rides, including location, heart rate, speed, and cadence will be shared with and stored in Strava.</string>
     <string name="strava_logout_dialog_message">You are about to logout from your Strava Account and stop sharing data with Strava. Your rides will no longer be synchronized with Strava. If you would like to remove your Cyclotrack rides from Strava please visit the Strava app.</string>
+    <string name="preferences_key_drive_backup">preferences_key_drive_backup</string>
+    <string name="preferences_drive_backup_title">Backup to Google Drive</string>
+    <string name="preferences_drive_backup_summary">Back up your rides as FIT files to a Cyclotrack folder in Google Drive</string>
+    <string name="preferences_drive_backup_connected_title">Google Drive backup</string>
+    <string name="preferences_drive_backup_connected_summary">Tap to back up all rides now. Rides are automatically backed up after each trip.</string>
+    <string name="preferences_drive_backup_disconnect_title">Disconnect Google Drive backup</string>
+    <string name="preferences_drive_backup_disconnect_summary">Stop backing up rides to Google Drive</string>
     <string name="preferences_key_google_fit">preferences_key_google_fit</string>
     <string name="preferences_sync_with_google_fit_title">Sync with Google Fit</string>
     <string name="preferences_sync_with_google_fit_summary">Sign in to Google Fit to sync your workouts</string>
@@ -92,6 +99,14 @@
     <string name="action_stop_trip_service">com.kvl.cyclotrack::action_stop_trip_service</string>
     <string name="action_shutdown_trip_service">com.kvl.cyclotrack::action_shutdown_trip_service</string>
     <string name="notification_channel_name_trip_in_progress">Ride in progress</string>
+    <string name="notification_id_ride_reminders">ride_reminders</string>
+    <string name="notification_channel_name_ride_reminders">Ride reminders</string>
+    <string name="notification_continue_ride_title">Ride is still paused</string>
+    <string name="notification_continue_ride_message">You have been moving for 30 seconds. Continue the ride to resume recording.</string>
+    <string name="notification_end_ride_title">Are you finished riding?</string>
+    <string name="notification_end_ride_message">No movement was detected for 5 minutes. End the ride if you are done.</string>
+    <string name="notification_action_continue">CONTINUE</string>
+    <string name="notification_action_open_ride">OPEN RIDE</string>
     <string name="gps_disabled_message">GPS disabled</string>
     <string name="initial_inspiring_message">Ready to start your first ride? Touch the bike button and let\'s get moving!</string>
     <string name="details_menu_title_sync">Sync</string>

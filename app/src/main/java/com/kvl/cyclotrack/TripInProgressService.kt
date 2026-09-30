@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -15,6 +16,7 @@ import android.graphics.Color
 import android.location.Location
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.app.NotificationCompat
@@ -37,6 +39,8 @@ import com.kvl.cyclotrack.events.TripProgressEvent
 import com.kvl.cyclotrack.events.WheelCircumferenceEvent
 import com.kvl.cyclotrack.util.SystemUtils
 import com.kvl.cyclotrack.util.shouldCollectOnboardSensors
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -102,6 +106,9 @@ class TripInProgressService @Inject constructor() :
     private val logTag = "TripInProgressService"
     private val accuracyThreshold = LOCATION_ACCURACY_THRESHOLD
     private val speedThreshold = 0.5f
+    private val rideReminderTracker = RideReminderTracker()
+    private var reminderMovementAnchor: Location? = null
+    private var reminderMovingUntilMs = 0L
     private var nextWeatherUpdate = 0L
     private val weatherUpdatePeriod = 5 * 60000
     private var running = false
@@ -415,6 +422,9 @@ class TripInProgressService @Inject constructor() :
             try {
                 timeStateRepository.getTimeStates(tripId).let { timeStates ->
                     timeStates.lastOrNull().let { currentTimeState ->
+                        currentTimeState?.state?.let { state ->
+                            updateRideReminders(tripId, state, newLocation)
+                        }
                         when (
                             currentTimeState?.state == TimeStateEnum.RESUME || currentTimeState?.state == TimeStateEnum.START
                         ) {
@@ -703,6 +713,145 @@ class TripInProgressService @Inject constructor() :
         return channelId
     }
 
+    private fun updateRideReminders(
+        tripId: Long,
+        state: TimeStateEnum,
+        location: Location,
+    ) {
+        val elapsedRealtimeMs = location.elapsedRealtimeNanos
+            .takeIf { it > 0L }
+            ?.div(1_000_000L)
+            ?: SystemClock.elapsedRealtime()
+        val moving = detectSignificantMovement(location, elapsedRealtimeMs)
+
+        when {
+            state == TimeStateEnum.PAUSE && moving == true ->
+                cancelRideReminder(END_RIDE_REMINDER_NOTIFICATION_ID)
+            state == TimeStateEnum.START || state == TimeStateEnum.RESUME -> {
+                cancelRideReminder(CONTINUE_RIDE_REMINDER_NOTIFICATION_ID)
+                if (moving == true) cancelRideReminder(END_RIDE_REMINDER_NOTIFICATION_ID)
+            }
+            else -> cancelRideReminderNotifications()
+        }
+
+        when (rideReminderTracker.update(state, moving, elapsedRealtimeMs)) {
+            RideReminderType.CONTINUE_RIDE -> showContinueRideReminder(tripId)
+            RideReminderType.END_RIDE -> showEndRideReminder(tripId)
+            null -> Unit
+        }
+    }
+
+    private fun detectSignificantMovement(location: Location, elapsedRealtimeMs: Long): Boolean? {
+        if (!location.hasAccuracy() || location.accuracy > accuracyThreshold) return null
+
+        val anchor = reminderMovementAnchor
+        if (anchor == null) {
+            reminderMovementAnchor = Location(location)
+        }
+
+        val movedBySpeed = location.hasSpeed() && location.speed >= REMINDER_MOVING_SPEED_MPS
+        val movedByDistance = anchor?.let {
+            location.distanceTo(it) >= maxOf(
+                REMINDER_MINIMUM_DISTANCE_METERS,
+                it.accuracy + location.accuracy,
+            )
+        } ?: false
+
+        if (movedBySpeed || movedByDistance) {
+            reminderMovementAnchor = Location(location)
+            reminderMovingUntilMs = elapsedRealtimeMs + REMINDER_MOVEMENT_GRACE_MS
+        }
+        return movedBySpeed || movedByDistance || elapsedRealtimeMs < reminderMovingUntilMs
+    }
+
+    private fun dashboardPendingIntent(tripId: Long) = NavDeepLinkBuilder(this).apply {
+        setGraph(R.navigation.cyclotrack_nav_graph)
+        setDestination(R.id.DashboardActivity)
+        setArguments(Bundle().apply { putLong("tripId", tripId) })
+    }.createPendingIntent()
+
+    private fun showContinueRideReminder(tripId: Long) {
+        val continueIntent = Intent(this, TripInProgressService::class.java).apply {
+            action = getString(R.string.action_resume_trip_service)
+            putExtra("tripId", tripId)
+        }
+        val continuePendingIntent = PendingIntent.getService(
+            this,
+            CONTINUE_RIDE_REMINDER_NOTIFICATION_ID,
+            continueIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        showRideReminder(
+            notificationId = CONTINUE_RIDE_REMINDER_NOTIFICATION_ID,
+            title = getString(R.string.notification_continue_ride_title),
+            message = getString(R.string.notification_continue_ride_message),
+            tripId = tripId,
+            actionLabel = getString(R.string.notification_action_continue),
+            actionIntent = continuePendingIntent,
+        )
+    }
+
+    private fun showEndRideReminder(tripId: Long) {
+        val dashboardIntent = dashboardPendingIntent(tripId)
+        showRideReminder(
+            notificationId = END_RIDE_REMINDER_NOTIFICATION_ID,
+            title = getString(R.string.notification_end_ride_title),
+            message = getString(R.string.notification_end_ride_message),
+            tripId = tripId,
+            actionLabel = getString(R.string.notification_action_open_ride),
+            actionIntent = dashboardIntent,
+        )
+    }
+
+    private fun showRideReminder(
+        notificationId: Int,
+        title: String,
+        message: String,
+        tripId: Long,
+        actionLabel: String,
+        actionIntent: PendingIntent,
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return
+
+        val channelId = createNotificationChannel(
+            getString(R.string.notification_id_ride_reminders),
+            getString(R.string.notification_channel_name_ride_reminders),
+        )
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setSmallIcon(R.drawable.ic_cyclotrack_notification)
+            .setContentTitle(title)
+            .setContentText(message)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(message))
+            .setContentIntent(dashboardPendingIntent(tripId))
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .addAction(0, actionLabel, actionIntent)
+            .build()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .notify(notificationId, notification)
+    }
+
+    private fun cancelRideReminder(notificationId: Int) {
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .cancel(notificationId)
+    }
+
+    private fun cancelRideReminderNotifications() {
+        cancelRideReminder(CONTINUE_RIDE_REMINDER_NOTIFICATION_ID)
+        cancelRideReminder(END_RIDE_REMINDER_NOTIFICATION_ID)
+    }
+
+    private fun resetRideReminders() {
+        rideReminderTracker.reset()
+        reminderMovementAnchor = null
+        reminderMovingUntilMs = 0L
+        cancelRideReminderNotifications()
+    }
+
     private fun startForegroundCompat(tripId: Long) {
         val channelId = createNotificationChannel(
             getString(R.string.notification_id_trip_in_progress),
@@ -880,6 +1029,7 @@ class TripInProgressService @Inject constructor() :
 
     private fun pause(tripId: Long) {
         Log.d(logTag, "Called pause()")
+        resetRideReminders()
         lifecycle.coroutineScope.launch {
             try {
                 timeStateRepository.appendTimeState(
@@ -897,6 +1047,7 @@ class TripInProgressService @Inject constructor() :
 
     private fun resume(tripId: Long) {
         Log.d(logTag, "Called resume()")
+        resetRideReminders()
         bleService.restore()
         lifecycle.coroutineScope.launch {
             try {
@@ -917,6 +1068,7 @@ class TripInProgressService @Inject constructor() :
     private fun clearState() {
         autoCircumference = null
         tripProgress = null
+        resetRideReminders()
         if (!FeatureFlags.devBuild) derivedTripState.clear()
     }
 
@@ -952,6 +1104,10 @@ class TripInProgressService @Inject constructor() :
         running = false
         clearState()
         job?.join()
+        if (hasDrivePermission(applicationContext)) {
+            WorkManager.getInstance(applicationContext)
+                .enqueue(OneTimeWorkRequestBuilder<DriveBackupWorker>().build())
+        }
         stopSelf()
     }
 
@@ -1057,6 +1213,8 @@ class TripInProgressService @Inject constructor() :
     override fun onDestroy() {
         super.onDestroy()
 
+        resetRideReminders()
+
         if (::thisGpsObserver.isInitialized) gpsService.removeObserver(thisGpsObserver)
         if (::thisSensorObserver.isInitialized) onboardSensors.removeObserver(thisSensorObserver)
 
@@ -1065,6 +1223,14 @@ class TripInProgressService @Inject constructor() :
         bleService.disconnect()
         gpsService.stopListening()
         Log.d(logTag, "onDestroy")
+    }
+
+    private companion object {
+        const val CONTINUE_RIDE_REMINDER_NOTIFICATION_ID = 2_147_483_640
+        const val END_RIDE_REMINDER_NOTIFICATION_ID = 2_147_483_639
+        const val REMINDER_MOVING_SPEED_MPS = 0.8f
+        const val REMINDER_MINIMUM_DISTANCE_METERS = 15f
+        const val REMINDER_MOVEMENT_GRACE_MS = 10_000L
     }
 
     override fun onSharedPreferenceChanged(sharedPrefs: SharedPreferences?, key: String?) {

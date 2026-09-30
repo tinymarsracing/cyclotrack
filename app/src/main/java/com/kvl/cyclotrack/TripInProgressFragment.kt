@@ -7,6 +7,8 @@ import android.content.IntentFilter
 import android.content.IntentSender
 import android.content.SharedPreferences
 import android.graphics.Rect
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.location.Location
 import android.os.Bundle
 import android.os.Looper
@@ -65,6 +67,7 @@ import kotlin.math.roundToInt
 class TripInProgressFragment :
     Fragment(), OnTouchListener {
     val logTag = "TripInProgressFragment"
+    private val radarBeepVolume = 100
 
     private val viewModel: TripInProgressViewModel by viewModels()
     private val args: TripInProgressFragmentArgs by navArgs()
@@ -88,6 +91,7 @@ class TripInProgressFragment :
     private lateinit var windDirectionArrow: ImageView
     private lateinit var compassImage: ImageView
     private lateinit var windIcon: ImageView
+    private lateinit var variaRadarView: VariaRadarView
 
     private var gpsEnabled = true
     private var isTimeTickRegistered = false
@@ -589,6 +593,24 @@ class TripInProgressFragment :
             if (speed.batteryLevel != null && speed.batteryLevel < lowBatteryThreshold) topRightView.extraInfo =
                 "${speed.batteryLevel}%"
         }
+
+        viewModel.radarSensor.observe(viewLifecycleOwner) { data ->
+            if (data != null) {
+                variaRadarView.visibility = VISIBLE
+                variaRadarView.updateRadarData(data)
+
+                val hasVehicles = data.targets.isNotEmpty()
+                if (hasVehicles && !hadVehicles) {
+                    toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 200)
+                } else if (!hasVehicles && hadVehicles) {
+                    toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 200)
+                    soundHandler.postDelayed({
+                        toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 200)
+                    }, 350)
+                }
+                hadVehicles = hasVehicles
+            }
+        }
     }
 
     private fun initializeWeatherObservers() {
@@ -709,6 +731,7 @@ class TripInProgressFragment :
         windDirectionArrow = view.findViewById(R.id.image_arrow_wind_direction)
         compassImage = view.findViewById(R.id.compass_image)
         windIcon = view.findViewById(R.id.image_wind_icon)
+        variaRadarView = view.findViewById(R.id.varia_radar_view)
 
         //TODO: Cleanup below
         //This is a lot of implementation specific initialization
@@ -870,11 +893,20 @@ class TripInProgressFragment :
     override fun onStart() {
         super.onStart()
         EventBus.getDefault().register(this)
+        toneGenerator = try {
+            ToneGenerator(AudioManager.STREAM_MUSIC, radarBeepVolume)
+        } catch (e: RuntimeException) {
+            Log.w(logTag, "ToneGenerator init failed", e)
+            null
+        }
     }
 
     override fun onStop() {
         super.onStop()
         EventBus.getDefault().unregister(this)
+        soundHandler.removeCallbacksAndMessages(null)
+        toneGenerator?.release()
+        toneGenerator = null
         Log.d(logTag, "onStop")
     }
 
@@ -943,6 +975,10 @@ class TripInProgressFragment :
             else -> false
         }
     }
+
+    private var toneGenerator: ToneGenerator? = null
+    private val soundHandler = android.os.Handler(Looper.getMainLooper())
+    private var hadVehicles = false
 
     private val burnInReductionHandler = android.os.Handler(Looper.getMainLooper())
     private val burnInReductionCallback = Runnable {

@@ -28,8 +28,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.common.api.Scope
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.crashlytics.FirebaseCrashlytics
+import com.kvl.cyclotrack.events.DriveAccessGranted
 import com.kvl.cyclotrack.events.GoogleFitAccessGranted
 import com.kvl.cyclotrack.util.configureGoogleFit
 import com.kvl.cyclotrack.util.deauthorizeStrava
@@ -245,6 +247,32 @@ class AppPreferencesFragment : PreferenceFragmentCompat() {
             }
     }
 
+    private fun configureDrivePreference(context: Context) {
+        findPreference<Preference>(getString(R.string.preferences_key_drive_backup))?.apply {
+            if (hasDrivePermission(context)) {
+                title = getString(R.string.preferences_drive_backup_connected_title)
+                summary = getString(R.string.preferences_drive_backup_connected_summary)
+                onPreferenceClickListener = Preference.OnPreferenceClickListener {
+                    WorkManager.getInstance(context)
+                        .enqueue(OneTimeWorkRequestBuilder<DriveBackupWorker>().build())
+                    Toast.makeText(context, "Drive backup started", Toast.LENGTH_SHORT).show()
+                    true
+                }
+            } else {
+                title = getString(R.string.preferences_drive_backup_title)
+                summary = getString(R.string.preferences_drive_backup_summary)
+                onPreferenceClickListener = Preference.OnPreferenceClickListener {
+                    val account = GoogleSignIn.getLastSignedInAccount(context)
+                    GoogleSignIn.requestPermissions(
+                        requireActivity(), 2, account,
+                        Scope("https://www.googleapis.com/auth/drive.file")
+                    )
+                    true
+                }
+            }
+        }
+    }
+
     private fun configureGoogleFitPreference(context: Context) {
         findPreference<Preference>(getString(R.string.preferences_key_google_fit))?.apply {
             if (hasFitnessPermissions(context)) {
@@ -260,6 +288,14 @@ class AppPreferencesFragment : PreferenceFragmentCompat() {
     fun onGoogleFitAccessGranted(@Suppress("UNUSED_PARAMETER") event: GoogleFitAccessGranted) {
         userGoogleFitBiometricsDialog.show()
         configureGoogleFitPreference(requireContext())
+    }
+
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    fun onDriveAccessGranted(@Suppress("UNUSED_PARAMETER") event: DriveAccessGranted) {
+        configureDrivePreference(requireContext())
+        WorkManager.getInstance(requireContext())
+            .enqueue(OneTimeWorkRequestBuilder<DriveBackupWorker>().build())
+        Toast.makeText(requireContext(), "Drive backup started", Toast.LENGTH_SHORT).show()
     }
 
     var prefListener =
@@ -400,6 +436,7 @@ class AppPreferencesFragment : PreferenceFragmentCompat() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        configureDrivePreference(requireContext())
         configureGoogleFitPreference(requireContext())
 
         userGoogleFitBiometricsDialog = AlertDialog.Builder(context).apply {

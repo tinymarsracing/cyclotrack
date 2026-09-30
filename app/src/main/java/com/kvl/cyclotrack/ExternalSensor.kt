@@ -9,7 +9,8 @@ data class ExternalSensorFeatures(
     val SPEED: Int = (2.0.pow(1).toInt()),
     val CADENCE: Int = (2.0.pow(2).toInt()),
     val POWER: Int = (2.0.pow(3).toInt()),
-    val FITNESS_MACHINE: Int = (2.0.pow(4).toInt())
+    val FITNESS_MACHINE: Int = (2.0.pow(4).toInt()),
+    val RADAR: Int = (2.0.pow(5).toInt()),
 )
 
 @Entity(
