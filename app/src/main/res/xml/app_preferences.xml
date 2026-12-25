@@ -38,9 +38,9 @@
         app:title="Auto-pause"
         app:summary="Automatically pause/resume rides when not moving"/>
     <Preference
-        app:key="@string/preferences_key_drive_backup"
-        app:title="@string/preferences_drive_backup_title"
-        app:summary="@string/preferences_drive_backup_summary"
+        app:key="@string/preferences_key_local_backup"
+        app:title="@string/local_backup_title"
+        app:summary="@string/local_backup_summary"
         app:isPreferenceVisible="true" />
     <Preference
         app:key="@string/preferences_key_google_fit"

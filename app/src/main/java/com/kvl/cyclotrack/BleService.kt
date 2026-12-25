@@ -16,6 +16,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.coroutineScope
@@ -27,7 +28,11 @@ import com.kvl.cyclotrack.events.ConnectedBikeEvent
 import com.kvl.cyclotrack.util.SystemUtils
 import com.kvl.cyclotrack.util.getIntValue
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.greenrobot.eventbus.EventBus
 import javax.inject.Inject
 
@@ -71,8 +76,16 @@ class BleService @Inject constructor(
         var radar: String? = null
     }
     private val logTag = "BleService"
-    private var scanCallbacks = ArrayList<ScanCallback>()
-    private var gatts = ArrayList<BluetoothGatt>()
+    private val scanCallbacks = linkedMapOf<String, ScanCallback>()
+    private val gatts = linkedMapOf<String, BluetoothGatt>()
+    private val connectionStates = mutableMapOf<String, Int>()
+    private val reconnectLimiter = BleReconnectLimiter()
+    private val reconnectJobs = mutableMapOf<String, Job>()
+    private var connectionsEnabled = false
+    private val bluetoothOperations = BleOperationQueue(lifecycle.coroutineScope) { error ->
+        Log.e(logTag, "Bluetooth operation failed", error)
+        FirebaseCrashlytics.getInstance().recordException(error)
+    }
 
     private var hrmSensor = HrmData(null, null)
     private var cadenceSensor = CadenceData(null, null, null, null)
@@ -127,27 +140,27 @@ class BleService @Inject constructor(
             status: Int,
             newState: Int,
         ) {
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    Log.i(logTag, "Connected to GATT server ${gatt.device.address}.")
-                    try {
-                        Log.i(
-                            logTag,
-                            "Attempting to start service discovery: ${gatt.discoverServices()}"
-                        )
-                    } catch (e: SecurityException) {
-                        Log.w(logTag, "Bluetooth permissions have not been granted", e)
-                    }
-                }
-
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    Log.i(logTag, "Disconnected ${gatt.device.address} from GATT server.")
-                    if (gatts.any { it.device.address == gatt.device.address }) {
+            bluetoothOperations.submit {
+                val address = gatt.device.address
+                if (!connectionsEnabled || gatts[address] !== gatt) return@submit
+                connectionStates[address] = newState
+                when (newState) {
+                    BluetoothProfile.STATE_CONNECTED -> {
+                        reconnectJobs.remove(address)?.cancel()
+                        Log.i(logTag, "Connected to GATT server $address.")
                         try {
-                            gatt.connect()
+                            Log.i(
+                                logTag,
+                                "Attempting to start service discovery: ${gatt.discoverServices()}"
+                            )
                         } catch (e: SecurityException) {
                             Log.w(logTag, "Bluetooth permissions have not been granted", e)
                         }
+                    }
+
+                    BluetoothProfile.STATE_DISCONNECTED -> {
+                        Log.i(logTag, "Disconnected $address from GATT server.")
+                        reconnect(gatt)
                     }
                 }
             }
@@ -279,25 +292,20 @@ class BleService @Inject constructor(
     // Device scan callback.
     private fun scanForDevice(mac: String): ScanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
-            try {
-                super.onScanResult(callbackType, result)
-                Log.d(
-                    logTag,
-                    "Found device ${result.device.name}, ${result.device.type}: ${result.device}"
-                )
-                if (result.device.address == mac) {
-                    Log.d(
-                        logTag,
-                        "Connecting to ${result.device.name}, ${result.device.type}: ${result.device}"
-                    )
-                    //gatts.add(result.device.connectGatt(context, true, genericGattCallback))
-                    result.device.connectGatt(context, true, genericGattCallback)
-                        ?.let { gatts.add(it) }
-                    bluetoothManager.adapter?.bluetoothLeScanner?.stopScan(this)
-                    scanCallbacks.remove(this)
+            if (result.device.address != mac) return
+            val callback = this
+            bluetoothOperations.submit {
+                try {
+                    if (connectionsEnabled && scanCallbacks[mac] === callback &&
+                        result.device.address == mac
+                    ) {
+                        if (gatts[mac] == null) openGatt(result.device)
+                        bluetoothManager.adapter?.bluetoothLeScanner?.stopScan(callback)
+                        scanCallbacks.remove(mac)
+                    }
+                } catch (e: SecurityException) {
+                    Log.w(logTag, "Bluetooth permissions have not been granted.", e)
                 }
-            } catch (e: SecurityException) {
-                Log.w(logTag, "Bluetooth permissions have not been granted.", e)
             }
         }
     }
@@ -606,15 +614,21 @@ class BleService @Inject constructor(
     }
 
     fun initialize() {
-        Log.d(logTag, "initializing bluetooth service")
-        if (!isBluetoothSupported(context)) {
-            Log.d(logTag, "BLE not supported on this device")
-            return
-        }
-
-        enableBluetooth(context)
-
-        lifecycle.coroutineScope.launch {
+        bluetoothOperations.submit {
+            Log.d(logTag, "initializing bluetooth service")
+            if (!isBluetoothSupported(context)) {
+                Log.d(logTag, "BLE not supported on this device")
+                return@submit
+            }
+            val adapter = bluetoothManager.adapter ?: return@submit
+            if (!adapter.isEnabled) {
+                withContext(Dispatchers.Main) {
+                    EventBus.getDefault()
+                        .post(BluetoothActionEvent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+                }
+                return@submit
+            }
+            connectionsEnabled = true
             externalSensorRepository.all().takeIf { it.isNotEmpty() }?.let { myMacs ->
                 bluetoothManager.adapter?.let { bluetoothAdapter ->
                     FirebaseAnalytics.getInstance(context).logEvent("BleConnect") {}
@@ -637,6 +651,12 @@ class BleService @Inject constructor(
         sensorAddress: String
     ) {
         try {
+            if (!connectionsEnabled || scanCallbacks.containsKey(sensorAddress)) return
+            gatts[sensorAddress]?.let { existing ->
+                reconnect(existing)
+                return
+            }
+            if (!reconnectLimiter.allow(sensorAddress, SystemClock.elapsedRealtime())) return
             val device = bluetoothAdapter.getRemoteDevice(sensorAddress)
             if (device.type == BluetoothDevice.DEVICE_TYPE_UNKNOWN) {
                 Log.d(
@@ -645,17 +665,16 @@ class BleService @Inject constructor(
                 )
                 bluetoothAdapter.bluetoothLeScanner?.let { bluetoothLeScanner ->
                     val callback = scanForDevice(device.address)
-                    scanCallbacks.add(callback)
+                    scanCallbacks[device.address] = callback
                     bluetoothLeScanner.startScan(callback)
                 } ?: Log.w(logTag, "BLE scanner not available")
             } else {
                 Log.i(
                     logTag,
-                    "Connecting to ${device.name}, ${device.type}: ${device.address}"
+                    "Connecting to sensor ${device.address}"
                 )
                 //TODO: Store BLE service for each device and use corresponding callback
-                device.connectGatt(context, true, genericGattCallback)
-                    ?.let { gatts.add(it) }
+                openGatt(device)
             }
         } catch (e: SecurityException) {
             Log.w(logTag, "BLE permissions have not been granted", e)
@@ -663,62 +682,103 @@ class BleService @Inject constructor(
     }
 
     fun stopAllScans() {
+        bluetoothOperations.submit { stopAllScansInternal() }
+    }
+
+    private fun stopAllScansInternal() {
         try {
             Log.d(logTag, "Stop all scans")
-            scanCallbacks.forEach {
+            val callbacks = scanCallbacks.values.toList()
+            scanCallbacks.clear()
+            callbacks.forEach {
                 Log.d(logTag, "Stopping device scan")
                 bluetoothManager.adapter?.bluetoothLeScanner?.stopScan(it)
             }
-            scanCallbacks.clear()
         } catch (e: SecurityException) {
             Log.w(logTag, "Bluetooth permissions have not been granted", e)
         }
     }
 
     fun disconnect() {
-        Log.d(logTag, "disconnect")
-        stopAllScans()
-        gatts.forEach { gatt ->
-            Log.d(logTag, "Disconnecting ${gatt.device?.address}")
-            try {
-                gatt.close()
-            } catch (e: SecurityException) {
-                Log.w(logTag, "Bluetooth permissions have not been granted.", e)
+        bluetoothOperations.submit {
+            Log.d(logTag, "disconnect")
+            connectionsEnabled = false
+            reconnectJobs.values.forEach { it.cancel() }
+            reconnectJobs.clear()
+            stopAllScansInternal()
+            val oldGatts = gatts.values.toList()
+            gatts.clear()
+            connectionStates.clear()
+            reconnectLimiter.clear()
+            oldGatts.forEach { gatt ->
+                Log.d(logTag, "Disconnecting ${gatt.device?.address}")
+                try {
+                    gatt.close()
+                } catch (e: SecurityException) {
+                    Log.w(logTag, "Bluetooth permissions have not been granted.", e)
+                }
             }
+
+            addresses.hrm = null
+            addresses.cadence = null
+            addresses.speed = null
+            addresses.radar = null
+
+            hrmSensor = HrmData(null, null)
+            cadenceSensor = CadenceData(null, null, null, null)
+            speedSensor = SpeedData(null, null, null, null)
         }
-        gatts.clear()
-
-        addresses.hrm = null
-        addresses.cadence = null
-        addresses.speed = null
-        addresses.radar = null
-
-        hrmSensor = HrmData(null, null)
-        cadenceSensor = CadenceData(null, null, null, null)
-        speedSensor = SpeedData(null, null, null, null)
     }
 
-    private fun shouldConnect(gatt: BluetoothGatt) =
-        try {
-            when (bluetoothManager.getConnectionState(
-                gatt.device,
-                BluetoothProfile.GATT
-            )) {
-                BluetoothProfile.STATE_CONNECTING, BluetoothProfile.STATE_CONNECTED -> false
-                else -> true
+    private fun openGatt(device: BluetoothDevice) {
+        val address = device.address
+        device.connectGatt(context, true, genericGattCallback, BluetoothDevice.TRANSPORT_LE)
+            ?.let { gatt ->
+                gatts[address] = gatt
+                connectionStates[address] = BluetoothProfile.STATE_CONNECTING
             }
-        } catch (e: SecurityException) {
-            Log.w(logTag, "Bluetooth permissions have not been granted", e)
-            false
+    }
+
+    private fun reconnect(gatt: BluetoothGatt) {
+        val address = gatt.device.address
+        if (!connectionsEnabled || gatts[address] !== gatt ||
+            connectionStates[address] == BluetoothProfile.STATE_CONNECTED ||
+            connectionStates[address] == BluetoothProfile.STATE_CONNECTING
+        ) return
+        if (!reconnectLimiter.allow(address, SystemClock.elapsedRealtime())) {
+            scheduleReconnect(gatt)
+            return
         }
+        try {
+            connectionStates[address] = BluetoothProfile.STATE_CONNECTING
+            if (!gatt.connect()) {
+                connectionStates[address] = BluetoothProfile.STATE_DISCONNECTED
+                scheduleReconnect(gatt)
+            }
+        } catch (e: Exception) {
+            connectionStates[address] = BluetoothProfile.STATE_DISCONNECTED
+            Log.w(logTag, "Could not reconnect sensor $address", e)
+            if (e !is SecurityException) scheduleReconnect(gatt)
+        }
+    }
+
+    private fun scheduleReconnect(gatt: BluetoothGatt) {
+        val address = gatt.device.address
+        if (reconnectJobs[address]?.isActive == true) return
+        reconnectJobs[address] = lifecycle.coroutineScope.launch(Dispatchers.IO) {
+            delay(30_000L)
+            bluetoothOperations.submit {
+                if (gatts[address] !== gatt) return@submit
+                reconnectJobs.remove(address)
+                reconnect(gatt)
+            }
+        }
+    }
 
     fun restore() {
-        Log.d(logTag, "called restore")
-        gatts.filter { shouldConnect(it) }.forEach { gatt ->
-            bluetoothManager.adapter?.let { bluetoothAdapter ->
-                FirebaseAnalytics.getInstance(context).logEvent("RestoreSensor") {}
-                connectToSensor(bluetoothAdapter, gatt.device.address)
-            }
+        bluetoothOperations.submit {
+            Log.d(logTag, "called restore")
+            gatts.values.toList().forEach { reconnect(it) }
         }
     }
 }

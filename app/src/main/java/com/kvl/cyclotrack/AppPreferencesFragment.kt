@@ -14,6 +14,7 @@ import android.view.ViewGroup
 import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.widget.SwitchCompat
 import androidx.appcompat.widget.Toolbar
 import androidx.core.content.edit
@@ -28,10 +29,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.google.android.gms.auth.api.signin.GoogleSignIn
-import com.google.android.gms.common.api.Scope
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.firebase.crashlytics.FirebaseCrashlytics
-import com.kvl.cyclotrack.events.DriveAccessGranted
 import com.kvl.cyclotrack.events.GoogleFitAccessGranted
 import com.kvl.cyclotrack.util.configureGoogleFit
 import com.kvl.cyclotrack.util.deauthorizeStrava
@@ -49,6 +48,26 @@ import java.io.IOException
 class AppPreferencesFragment : PreferenceFragmentCompat() {
     private lateinit var userGoogleFitBiometricsDialog: AlertDialog
     private val logTag = "AppPreferencesFragment"
+    private val backupFolderPicker = registerForActivityResult(
+        ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) {
+            try {
+                require(uri.authority == "com.android.externalstorage.documents")
+                requireContext().contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+                val previous = LocalRideBackup.folder(requireContext())
+                LocalRideBackup.setFolder(requireContext(), uri)
+                if (previous != null && previous != uri) releaseBackupFolder(previous)
+                LocalRideBackup.enqueue(requireContext())
+                configureLocalBackupPreference(requireContext())
+            } catch (e: Exception) {
+                Log.e(logTag, "Cannot use backup folder", e)
+                Toast.makeText(requireContext(), R.string.local_backup_select_local_folder, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private fun configureDisconnectStrava(
         context: Context,
@@ -247,29 +266,52 @@ class AppPreferencesFragment : PreferenceFragmentCompat() {
             }
     }
 
-    private fun configureDrivePreference(context: Context) {
-        findPreference<Preference>(getString(R.string.preferences_key_drive_backup))?.apply {
-            if (hasDrivePermission(context)) {
-                title = getString(R.string.preferences_drive_backup_connected_title)
-                summary = getString(R.string.preferences_drive_backup_connected_summary)
-                onPreferenceClickListener = Preference.OnPreferenceClickListener {
-                    WorkManager.getInstance(context)
-                        .enqueue(OneTimeWorkRequestBuilder<DriveBackupWorker>().build())
-                    Toast.makeText(context, "Drive backup started", Toast.LENGTH_SHORT).show()
-                    true
-                }
+    private fun configureLocalBackupPreference(context: Context) {
+        findPreference<Preference>(getString(R.string.preferences_key_local_backup))?.apply {
+            val folder = LocalRideBackup.folder(context)
+            title = getString(R.string.local_backup_title)
+            summary = if (folder == null) {
+                getString(R.string.local_backup_summary)
             } else {
-                title = getString(R.string.preferences_drive_backup_title)
-                summary = getString(R.string.preferences_drive_backup_summary)
-                onPreferenceClickListener = Preference.OnPreferenceClickListener {
-                    val account = GoogleSignIn.getLastSignedInAccount(context)
-                    GoogleSignIn.requestPermissions(
-                        requireActivity(), 2, account,
-                        Scope("https://www.googleapis.com/auth/drive.file")
-                    )
-                    true
-                }
+                val path = android.provider.DocumentsContract.getTreeDocumentId(folder)
+                listOfNotNull(path, LocalRideBackup.status(context)).joinToString("\n")
             }
+            onPreferenceClickListener = Preference.OnPreferenceClickListener {
+                if (folder == null) {
+                    backupFolderPicker.launch(null)
+                } else {
+                    AlertDialog.Builder(context)
+                        .setTitle(R.string.local_backup_title)
+                        .setItems(arrayOf(
+                            getString(R.string.local_backup_export_all),
+                            getString(R.string.local_backup_change_folder),
+                            getString(R.string.local_backup_disable),
+                        )) { _, choice ->
+                            when (choice) {
+                                0 -> {
+                                    LocalRideBackup.enqueue(context)
+                                    Toast.makeText(context, R.string.local_backup_running, Toast.LENGTH_SHORT).show()
+                                }
+                                1 -> backupFolderPicker.launch(folder)
+                                2 -> {
+                                    LocalRideBackup.setFolder(context, null)
+                                    WorkManager.getInstance(context).cancelUniqueWork(LocalRideBackup.WORK_NAME)
+                                    releaseBackupFolder(folder)
+                                    configureLocalBackupPreference(context)
+                                }
+                            }
+                        }.show()
+                }
+                true
+            }
+        }
+    }
+
+    private fun releaseBackupFolder(uri: Uri) {
+        runCatching {
+            requireContext().contentResolver.releasePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
         }
     }
 
@@ -288,14 +330,6 @@ class AppPreferencesFragment : PreferenceFragmentCompat() {
     fun onGoogleFitAccessGranted(@Suppress("UNUSED_PARAMETER") event: GoogleFitAccessGranted) {
         userGoogleFitBiometricsDialog.show()
         configureGoogleFitPreference(requireContext())
-    }
-
-    @Subscribe(threadMode = ThreadMode.MAIN)
-    fun onDriveAccessGranted(@Suppress("UNUSED_PARAMETER") event: DriveAccessGranted) {
-        configureDrivePreference(requireContext())
-        WorkManager.getInstance(requireContext())
-            .enqueue(OneTimeWorkRequestBuilder<DriveBackupWorker>().build())
-        Toast.makeText(requireContext(), "Drive backup started", Toast.LENGTH_SHORT).show()
     }
 
     var prefListener =
@@ -436,7 +470,10 @@ class AppPreferencesFragment : PreferenceFragmentCompat() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        configureDrivePreference(requireContext())
+        configureLocalBackupPreference(requireContext())
+        WorkManager.getInstance(requireContext())
+            .getWorkInfosForUniqueWorkLiveData(LocalRideBackup.WORK_NAME)
+            .observe(viewLifecycleOwner) { configureLocalBackupPreference(requireContext()) }
         configureGoogleFitPreference(requireContext())
 
         userGoogleFitBiometricsDialog = AlertDialog.Builder(context).apply {

@@ -54,8 +54,8 @@ android {
         applicationId "com.kvl.cyclotrack"
         minSdk = 26
         targetSdk = 36
-        versionCode 68
-        versionName "Fix FIT export bugs"
+        versionCode 70
+        versionName "Cyclonova - Bluetooth ANR fix"
 
         def noWipBranches = ["main", "master", "dev", "release/*"]
         def lastCommitHash = { ->

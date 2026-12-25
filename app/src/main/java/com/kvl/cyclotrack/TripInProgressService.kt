@@ -39,8 +39,6 @@ import com.kvl.cyclotrack.events.TripProgressEvent
 import com.kvl.cyclotrack.events.WheelCircumferenceEvent
 import com.kvl.cyclotrack.util.SystemUtils
 import com.kvl.cyclotrack.util.shouldCollectOnboardSensors
-import androidx.work.OneTimeWorkRequestBuilder
-import androidx.work.WorkManager
 import com.squareup.moshi.JsonDataException
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -1104,10 +1102,7 @@ class TripInProgressService @Inject constructor() :
         running = false
         clearState()
         job?.join()
-        if (hasDrivePermission(applicationContext)) {
-            WorkManager.getInstance(applicationContext)
-                .enqueue(OneTimeWorkRequestBuilder<DriveBackupWorker>().build())
-        }
+        LocalRideBackup.enqueue(applicationContext)
         stopSelf()
     }
 
